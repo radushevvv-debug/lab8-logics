@@ -39,11 +39,13 @@ public:
     void push(int vertex)
     {
         Node* node = new Node{vertex, nullptr};
+
         if (rear_node == nullptr) {
             front_node = node;
         } else {
             rear_node->next = node;
         }
+
         rear_node = node;
     }
 
@@ -59,11 +61,75 @@ public:
     }
 };
 
+using AdjacencyLists = std::vector<std::vector<int>>;
+
+AdjacencyLists build_lists(const Matrix& matrix)
+{
+    int n = static_cast<int>(matrix.size());
+    AdjacencyLists lists(n);
+
+    for (int vertex = 0; vertex < n; ++vertex) {
+        for (int neighbor = 0; neighbor < n; ++neighbor) {
+            if (matrix[vertex][neighbor] == 1) {
+                lists[vertex].push_back(neighbor);
+            }
+        }
+    }
+
+    return lists;
+}
+
 template <class Queue>
-double measure_bfs(const Matrix& matrix, const std::vector<int>& expected)
+std::vector<int> bfs_lists(const AdjacencyLists& lists, int start)
+{
+    int n = static_cast<int>(lists.size());
+    std::vector<char> visited(n, 0);
+    std::vector<int> order;
+    order.reserve(n);
+    Queue queue;
+
+    auto visit_component = [&](int root) {
+        queue.push(root);
+        visited[root] = 1;
+
+        while (!queue.empty()) {
+            int vertex = queue.front();
+            queue.pop();
+            order.push_back(vertex);
+
+            for (int neighbor : lists[vertex]) {
+                if (!visited[neighbor]) {
+                    queue.push(neighbor);
+                    visited[neighbor] = 1;
+                }
+            }
+        }
+    };
+
+    visit_component(start);
+
+    for (int vertex = 0; vertex < n; ++vertex) {
+        if (!visited[vertex]) {
+            visit_component(vertex);
+        }
+    }
+
+    return order;
+}
+
+using Traversal = std::vector<int> (*)(const std::vector<std::vector<int>>&, int);
+
+struct TimingRow {
+    int vertices;
+    double standard_ms;
+    double linked_ms;
+};
+
+double measure_bfs(Traversal bfs, const std::vector<std::vector<int>>& graph,
+                   const std::vector<int>& expected)
 {
     auto begin = std::chrono::steady_clock::now();
-    auto order = bfs_matrix<Queue>(matrix, 0);
+    auto order = bfs(graph, 0);
     auto end = std::chrono::steady_clock::now();
 
     if (order != expected) {
@@ -73,10 +139,11 @@ double measure_bfs(const Matrix& matrix, const std::vector<int>& expected)
     return std::chrono::duration<double, std::milli>(end - begin).count();
 }
 
-void compare_queues(const Matrix& matrix, int runs)
+TimingRow compare_queues(const std::vector<std::vector<int>>& graph,
+                         Traversal standard_bfs, Traversal linked_bfs,
+                         const std::vector<int>& expected, int runs)
 {
-    auto expected = bfs_matrix<std::queue<int>>(matrix, 0);
-    if (bfs_matrix<LinkedQueue>(matrix, 0) != expected) {
+    if (standard_bfs(graph, 0) != expected || linked_bfs(graph, 0) != expected) {
         throw std::logic_error("The BFS orders differ.");
     }
 
@@ -85,51 +152,66 @@ void compare_queues(const Matrix& matrix, int runs)
 
     for (int run = 0; run < runs; ++run) {
         if (run % 2 == 0) {
-            standard_time += measure_bfs<std::queue<int>>(matrix, expected);
-            linked_time += measure_bfs<LinkedQueue>(matrix, expected);
+            standard_time += measure_bfs(standard_bfs, graph, expected);
+            linked_time += measure_bfs(linked_bfs, graph, expected);
         } else {
-            linked_time += measure_bfs<LinkedQueue>(matrix, expected);
-            standard_time += measure_bfs<std::queue<int>>(matrix, expected);
+            linked_time += measure_bfs(linked_bfs, graph, expected);
+            standard_time += measure_bfs(standard_bfs, graph, expected);
         }
     }
 
-    std::cout << std::setw(8) << matrix.size()
-              << std::setw(17) << standard_time / runs
-              << std::setw(20) << linked_time / runs << '\n';
+    return {static_cast<int>(graph.size()), standard_time / runs,
+            linked_time / runs};
+}
+
+void print_table(const char* title, int probability, int runs,
+                 const std::vector<TimingRow>& rows)
+{
+    std::cout << '\n' << title << ", edge probability " << probability << "%\n";
+    std::cout << "Average BFS time over " << runs << " runs\n";
+    std::cout << std::setw(8) << "Vertices"
+              << std::setw(17) << "std::queue, ms"
+              << std::setw(20) << "Linked queue, ms" << '\n';
+    std::cout << std::fixed << std::setprecision(3);
+
+    for (const TimingRow& row : rows) {
+        std::cout << std::setw(8) << row.vertices
+                  << std::setw(17) << row.standard_ms
+                  << std::setw(20) << row.linked_ms << '\n';
+    }
 }
 
 int main()
 {
     try {
-        const Matrix example = {
-            {0, 1, 1, 0, 0, 1},
-            {1, 0, 0, 1, 0, 0},
-            {1, 0, 0, 0, 1, 0},
-            {0, 1, 0, 0, 0, 0},
-            {0, 0, 1, 0, 0, 0},
-            {1, 0, 0, 0, 0, 0}
-        };
-
-        print_matrix(example);
-        print_order("BFS (std::queue):", bfs_matrix<std::queue<int>>(example, 0));
-        print_order("BFS (linked queue):", bfs_matrix<LinkedQueue>(example, 0));
-
         constexpr int runs = 20;
-        constexpr double probability = 20.0;
+        const int probabilities[] = {20, 80};
         const int sizes[] = {100, 300, 600, 1200};
-        std::mt19937 rng{8};
 
-        std::cout << "\nAverage BFS time over " << runs
-                  << " runs, edge probability " << probability << "%\n";
-        std::cout << std::setw(8) << "Vertices"
-                  << std::setw(17) << "std::queue, ms"
-                  << std::setw(20) << "Linked queue, ms" << '\n';
-        std::cout << std::fixed << std::setprecision(3);
+        for (int probability : probabilities) {
+            std::mt19937 rng{8};
+            std::vector<TimingRow> matrix_times;
+            std::vector<TimingRow> list_times;
 
-        for (int n : sizes) {
-            Matrix matrix = generate_graph(n, probability, rng);
-            compare_queues(matrix, runs);
+            for (int n : sizes) {
+                Matrix matrix = generate_graph(n, probability, rng);
+                AdjacencyLists lists = build_lists(matrix);
+                auto expected = bfs_matrix<std::queue<int>>(matrix, 0);
+
+                matrix_times.push_back(compare_queues(
+                    matrix, bfs_matrix<std::queue<int>>, bfs_matrix<LinkedQueue>,
+                    expected, runs));
+
+                list_times.push_back(compare_queues(
+                    lists, bfs_lists<std::queue<int>>, bfs_lists<LinkedQueue>,
+                    expected, runs));
+            }
+
+            print_table("Adjacency matrix", probability, runs, matrix_times);
+            print_table("Adjacency lists", probability, runs, list_times);
         }
+
+        std::cout << "\nBFS orders matched for both queues and representations.\n";
     } catch (const std::exception& error) {
         std::cerr << "Error: " << error.what() << '\n';
         return 1;
